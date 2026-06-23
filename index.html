@@ -38,6 +38,10 @@
     --pendente: #94a3b8;
     --em_andamento: #facc15;
     --concluida: #4ade80;
+
+    --proj-ativo: #4ade80;
+    --proj-pausado: #facc15;
+    --proj-concluido: #6b7280;
   }
 
   * { box-sizing: border-box; }
@@ -337,6 +341,100 @@
   }
 
   .project-section.collapsed .project-items { display: none; }
+
+  /* ---------- Projeto cards (tela inicial) ---------- */
+  .projeto-card {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    padding: 16px;
+    margin-bottom: 10px;
+    border: 1px solid var(--border-soft);
+    border-radius: 14px;
+    background: rgba(26, 18, 48, 0.35);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .projeto-card:hover {
+    background: var(--bg-card-hover);
+    border-color: var(--violet);
+  }
+
+  .projeto-card.projeto-concluido { opacity: 0.65; }
+
+  .projeto-card-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    background: var(--violet-soft);
+    color: var(--violet-bright);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-weight: 700;
+    font-size: 15px;
+    flex-shrink: 0;
+  }
+
+  .projeto-card-body { flex: 1; min-width: 0; }
+
+  .projeto-card-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 3px;
+  }
+
+  .projeto-card-name {
+    font-weight: 600;
+    font-size: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .projeto-status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .projeto-status-dot.ativo { background: var(--proj-ativo); }
+  .projeto-status-dot.pausado { background: var(--proj-pausado); }
+  .projeto-status-dot.concluido { background: var(--proj-concluido); }
+
+  .projeto-card-desc {
+    font-size: 12.5px;
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .projeto-card-stats {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-faint);
+    margin-top: 4px;
+  }
+
+  .projeto-card-stats .num-pendente { color: var(--violet-bright); font-weight: 700; }
+
+  .projeto-card-actions {
+    display: flex;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .projeto-card-chevron {
+    width: 18px;
+    height: 18px;
+    color: var(--text-faint);
+    flex-shrink: 0;
+  }
 
   /* ---------- Task item ---------- */
   .task-item {
@@ -696,6 +794,9 @@
   .pill-option.selected.pendente { border-color: var(--pendente); color: var(--pendente); background: rgba(148,163,184,0.12); }
   .pill-option.selected.em_andamento { border-color: var(--em_andamento); color: var(--em_andamento); background: rgba(250,204,21,0.12); }
   .pill-option.selected.concluida { border-color: var(--concluida); color: var(--concluida); background: rgba(74,222,128,0.12); }
+  .pill-option.selected.ativo { border-color: var(--proj-ativo); color: var(--proj-ativo); background: rgba(74,222,128,0.12); }
+  .pill-option.selected.pausado { border-color: var(--proj-pausado); color: var(--proj-pausado); background: rgba(250,204,21,0.12); }
+  .pill-option.selected.concluido { border-color: var(--proj-concluido); color: var(--text); background: rgba(107,114,128,0.18); }
 
   .form-actions {
     display: flex;
@@ -1075,9 +1176,12 @@
 
 <header class="app-header">
   <div class="brand">
-    <div class="brand-mark">&gt;_</div>
+    <button class="icon-btn back-btn" id="backToProjetosBtn" aria-label="Voltar para projetos" title="Voltar" style="display:none;">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" width="17" height="17"><polyline points="15 18 9 12 15 6"/></svg>
+    </button>
+    <div class="brand-mark" id="brandMark">&gt;_</div>
     <div class="brand-text">
-      <h1>Agenda Dev</h1>
+      <h1 id="headerTitle">Agenda Dev</h1>
       <div class="subtitle" id="headerSubtitle">carregando…</div>
     </div>
   </div>
@@ -1089,36 +1193,63 @@
 </header>
 
 <main>
-  <div class="toolbar">
-    <div class="search-box">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <input type="text" id="searchInput" placeholder="Buscar por projeto, título ou descrição…" aria-label="Buscar">
-    </div>
-    <div class="filter-row" id="filterRow">
-      <div class="filter-group" id="statusFilterGroup" data-filter="status">
-        <button class="chip active" data-value="todos">Tudo</button>
-        <button class="chip" data-value="pendente">Pendente</button>
-        <button class="chip" data-value="em_andamento">Em andamento</button>
-        <button class="chip" data-value="concluida">Concluída</button>
+
+  <!-- ============ VIEW: Lista de Projetos (tela inicial) ============ -->
+  <div id="viewProjetos">
+    <div class="toolbar">
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="searchProjetosInput" placeholder="Buscar projeto…" aria-label="Buscar projeto">
       </div>
-      <div class="filter-divider"></div>
-      <div class="filter-group" id="priorityFilterGroup" data-filter="prioridade">
-        <button class="chip active" data-value="todas">Todas prioridades</button>
-        <button class="chip" data-value="urgente">🔴 Urgente</button>
-        <button class="chip" data-value="alta">🟠 Alta</button>
-        <button class="chip" data-value="normal">🔵 Normal</button>
-        <button class="chip" data-value="baixa">⚪ Baixa</button>
+      <div class="filter-row" id="projetoStatusFilterRow">
+        <div class="filter-group" data-filter="projeto-status">
+          <button class="chip active" data-value="todos">Tudo</button>
+          <button class="chip" data-value="ativo">Ativo</button>
+          <button class="chip" data-value="pausado">Pausado</button>
+          <button class="chip" data-value="concluido">Concluído</button>
+        </div>
       </div>
     </div>
+
+    <div id="projetosListContainer"></div>
   </div>
 
-  <div id="listContainer"></div>
+  <!-- ============ VIEW: Melhorias de um Projeto ============ -->
+  <div id="viewMelhorias" style="display:none;">
+    <div class="toolbar">
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="searchInput" placeholder="Buscar por título ou descrição…" aria-label="Buscar">
+      </div>
+      <div class="filter-row" id="filterRow">
+        <div class="filter-group" id="statusFilterGroup" data-filter="status">
+          <button class="chip active" data-value="todos">Tudo</button>
+          <button class="chip" data-value="pendente">Pendente</button>
+          <button class="chip" data-value="em_andamento">Em andamento</button>
+          <button class="chip" data-value="concluida">Concluída</button>
+        </div>
+        <div class="filter-divider"></div>
+        <div class="filter-group" id="priorityFilterGroup" data-filter="prioridade">
+          <button class="chip active" data-value="todas">Todas prioridades</button>
+          <button class="chip" data-value="urgente">🔴 Urgente</button>
+          <button class="chip" data-value="alta">🟠 Alta</button>
+          <button class="chip" data-value="normal">🔵 Normal</button>
+          <button class="chip" data-value="baixa">⚪ Baixa</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="listContainer"></div>
+  </div>
 </main>
 
 <button class="fab chat-fab" id="openChatBtn" aria-label="Abrir assistente de IA" title="Assistente de IA">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z"/></svg>
 </button>
-<button class="fab" id="newTaskBtn" aria-label="Nova melhoria" title="Nova melhoria">
+<button class="fab" id="newProjetoBtn" aria-label="Novo projeto" title="Novo projeto">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+</button>
+<button class="fab" id="newTaskBtn" aria-label="Nova melhoria" title="Nova melhoria" style="display:none;">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
 </button>
 
@@ -1134,12 +1265,6 @@
 
     <form id="taskForm">
       <input type="hidden" id="taskId">
-
-      <div class="field">
-        <label for="taskProjeto">Projeto</label>
-        <input type="text" id="taskProjeto" autocomplete="off" placeholder="Ex: BuscaFig" required>
-        <div class="autocomplete-list" id="projetoAutocomplete"></div>
-      </div>
 
       <div class="field">
         <label for="taskTitulo">Título</label>
@@ -1175,6 +1300,63 @@
         <button type="submit" class="btn btn-primary" id="taskSaveBtn">Salvar melhoria</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- ============ MODAL: Form de projeto ============ -->
+<div class="modal-overlay" id="projetoModalOverlay">
+  <div class="modal-sheet">
+    <div class="modal-header">
+      <h2 id="projetoModalTitle">Novo projeto</h2>
+      <button class="modal-close" id="projetoModalCloseBtn" aria-label="Fechar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <form id="projetoForm">
+      <input type="hidden" id="projetoId">
+
+      <div class="field">
+        <label for="projetoNome">Nome do projeto</label>
+        <input type="text" id="projetoNome" placeholder="Ex: BuscaFig" required maxlength="80">
+      </div>
+
+      <div class="field">
+        <label for="projetoDescricao">Descrição (opcional)</label>
+        <textarea id="projetoDescricao" placeholder="Sobre o que é esse projeto…"></textarea>
+      </div>
+
+      <div class="field">
+        <label>Status do projeto</label>
+        <div class="status-select-row" id="projetoStatusSelectRow">
+          <div class="pill-option ativo selected" data-value="ativo">Ativo</div>
+          <div class="pill-option pausado" data-value="pausado">Pausado</div>
+          <div class="pill-option concluido" data-value="concluido">Concluído</div>
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" id="projetoCancelBtn">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="projetoSaveBtn">Salvar projeto</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ============ MODAL: Confirmar exclusão de projeto ============ -->
+<div class="modal-overlay" id="deleteProjetoModalOverlay">
+  <div class="modal-sheet" style="max-width: 380px;">
+    <div class="modal-header">
+      <h2>Excluir projeto</h2>
+      <button class="modal-close" id="deleteProjetoModalCloseBtn" aria-label="Fechar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <p class="confirm-text">Tem certeza que deseja excluir <strong id="deleteProjetoName"></strong>? <span id="deleteProjetoWarning"></span> Essa ação não pode ser desfeita.</p>
+    <div class="form-actions">
+      <button type="button" class="btn btn-secondary" id="deleteProjetoCancelBtn">Cancelar</button>
+      <button type="button" class="btn btn-danger-outline" id="deleteProjetoConfirmBtn">Excluir</button>
+    </div>
   </div>
 </div>
 

@@ -8,6 +8,7 @@
 
   // -------------------- Chaves de storage --------------------
   const STORAGE_KEY = 'agendaDev.melhorias.v1';
+  const PROJETOS_STORAGE_KEY = 'agendaDev.projetos.v1';
   const GROQ_KEY_STORAGE = 'agendaDev.groqApiKey.v1';
   const GROQ_MODEL_STORAGE = 'agendaDev.groqModel.v1';
 
@@ -29,12 +30,21 @@
 
   // -------------------- Estado em memória --------------------
   let melhorias = [];
+  let projetos = [];
   let filtroStatus = 'todos';
   let filtroPrioridade = 'todas';
   let termoBusca = '';
   let projetosColapsados = new Set(JSON.parse(localStorage.getItem('agendaDev.colapsados.v1') || '[]'));
   let editandoId = null;
   let idParaExcluir = null;
+
+  // Navegação entre telas
+  let telaAtual = 'projetos'; // 'projetos' | 'melhorias'
+  let projetoAtivoId = null;
+  let filtroProjetoStatus = 'todos';
+  let termoBuscaProjetos = '';
+  let editandoProjetoId = null;
+  let idProjetoParaExcluir = null;
 
   let chatHistory = []; // { role: 'user'|'assistant'|'tool', content, tool_calls?, tool_call_id?, name? }
   let chatModels = [...FALLBACK_MODELS];
@@ -71,6 +81,9 @@
   const VALID_STATUS = ['pendente', 'em_andamento', 'concluida'];
   const VALID_PRIORITY = ['urgente', 'alta', 'normal', 'baixa'];
 
+  const PROJETO_STATUS_LABEL = { ativo: 'Ativo', pausado: 'Pausado', concluido: 'Concluído' };
+  const VALID_PROJETO_STATUS = ['ativo', 'pausado', 'concluido'];
+
   function showToast(msg, type) {
     const toast = document.getElementById('toast');
     toast.textContent = msg;
@@ -101,15 +114,111 @@
     }
   }
 
+  function loadProjetos() {
+    try {
+      const raw = localStorage.getItem(PROJETOS_STORAGE_KEY);
+      projetos = raw ? JSON.parse(raw) : [];
+    } catch (e) {
+      console.error('Erro ao carregar projetos do localStorage, iniciando vazio.', e);
+      projetos = [];
+    }
+  }
+
+  function saveProjetos() {
+    try {
+      localStorage.setItem(PROJETOS_STORAGE_KEY, JSON.stringify(projetos));
+    } catch (e) {
+      console.error('Erro ao salvar projetos no localStorage', e);
+      showToast('Erro ao salvar — armazenamento local pode estar cheio.', 'error');
+    }
+  }
+
+  // Migração automática: qualquer nome de projeto já usado em melhorias que
+  // ainda não tenha um registro próprio em `projetos` ganha um card (status ativo).
+  function migrarProjetosAutomaticamente() {
+    const nomesExistentes = new Set(projetos.map((p) => p.nome.toLowerCase()));
+    const nomesUsadosEmMelhorias = new Set(melhorias.map((m) => m.projeto).filter(Boolean));
+    let mudou = false;
+    nomesUsadosEmMelhorias.forEach((nome) => {
+      if (!nomesExistentes.has(nome.toLowerCase())) {
+        projetos.push({
+          id: uuid(),
+          nome,
+          descricao: '',
+          status: 'ativo',
+          createdAt: nowISO(),
+          updatedAt: nowISO()
+        });
+        nomesExistentes.add(nome.toLowerCase());
+        mudou = true;
+      }
+    });
+    if (mudou) saveProjetos();
+  }
+
   function saveColapsados() {
     localStorage.setItem('agendaDev.colapsados.v1', JSON.stringify([...projetosColapsados]));
   }
 
-  // -------------------- CRUD de melhorias --------------------
-  function addMelhoria({ projeto, titulo, descricao, status, prioridade }) {
+  // -------------------- CRUD de projetos --------------------
+  function addProjeto({ nome, descricao, status }) {
     const item = {
       id: uuid(),
-      projeto: (projeto || '').trim(),
+      nome: (nome || '').trim(),
+      descricao: (descricao || '').trim(),
+      status: VALID_PROJETO_STATUS.includes(status) ? status : 'ativo',
+      createdAt: nowISO(),
+      updatedAt: nowISO()
+    };
+    projetos.push(item);
+    saveProjetos();
+    return item;
+  }
+
+  function updateProjeto(id, changes) {
+    const item = projetos.find((p) => p.id === id);
+    if (!item) return null;
+    const nomeAntigo = item.nome;
+    if (changes.nome !== undefined) item.nome = String(changes.nome).trim();
+    if (changes.descricao !== undefined) item.descricao = String(changes.descricao).trim();
+    if (changes.status !== undefined && VALID_PROJETO_STATUS.includes(changes.status)) item.status = changes.status;
+    item.updatedAt = nowISO();
+    saveProjetos();
+    // Se o nome mudou, propaga para todas as melhorias desse projeto (mantém vínculo por nome)
+    if (changes.nome !== undefined && nomeAntigo !== item.nome) {
+      melhorias.forEach((m) => {
+        if (m.projeto === nomeAntigo) m.projeto = item.nome;
+      });
+      saveMelhorias();
+    }
+    return item;
+  }
+
+  // Exclui o projeto. Se houver melhorias vinculadas, também são excluídas
+  // (o chamador deve confirmar isso com o usuário antes de invocar).
+  function deleteProjeto(id) {
+    const idx = projetos.findIndex((p) => p.id === id);
+    if (idx === -1) return false;
+    const nome = projetos[idx].nome;
+    projetos.splice(idx, 1);
+    saveProjetos();
+    melhorias = melhorias.filter((m) => m.projeto !== nome);
+    saveMelhorias();
+    return true;
+  }
+
+  function getMelhoriasCountByProjeto(nome) {
+    const items = melhorias.filter((m) => m.projeto === nome);
+    const pendentes = items.filter((m) => m.status !== 'concluida').length;
+    return { total: items.length, pendentes };
+  }
+
+  // -------------------- CRUD de melhorias --------------------
+  function addMelhoria({ projeto, titulo, descricao, status, prioridade }) {
+    const nomeProjeto = (projeto || '').trim();
+    const item = {
+      id: uuid(),
+      projeto: nomeProjeto,
       titulo: (titulo || '').trim(),
       descricao: (descricao || '').trim(),
       status: VALID_STATUS.includes(status) ? status : 'pendente',
@@ -119,7 +228,19 @@
     };
     melhorias.push(item);
     saveMelhorias();
+    // garante que o projeto também exista como entidade própria
+    ensureProjetoExiste(nomeProjeto);
     return item;
+  }
+
+  // Garante que existe um registro de projeto para esse nome; cria se faltar.
+  function ensureProjetoExiste(nome) {
+    if (!nome) return null;
+    let proj = projetos.find((p) => p.nome.toLowerCase() === nome.toLowerCase());
+    if (!proj) {
+      proj = addProjeto({ nome, descricao: '', status: 'ativo' });
+    }
+    return proj;
   }
 
   function updateMelhoria(id, changes) {
@@ -132,6 +253,7 @@
     if (changes.prioridade !== undefined && VALID_PRIORITY.includes(changes.prioridade)) item.prioridade = changes.prioridade;
     item.updatedAt = nowISO();
     saveMelhorias();
+    if (changes.projeto !== undefined) ensureProjetoExiste(item.projeto);
     return item;
   }
 
@@ -151,18 +273,19 @@
   function findProjetoFuzzy(nomeAproximado) {
     if (!nomeAproximado) return null;
     const alvo = nomeAproximado.trim().toLowerCase();
-    const projetos = getProjetosUnicos();
-    let exato = projetos.find((p) => p.toLowerCase() === alvo);
+    const nomesDeProjetos = projetos.map((p) => p.nome);
+    let exato = nomesDeProjetos.find((p) => p.toLowerCase() === alvo);
     if (exato) return exato;
-    let parcial = projetos.find((p) => p.toLowerCase().includes(alvo) || alvo.includes(p.toLowerCase()));
+    let parcial = nomesDeProjetos.find((p) => p.toLowerCase().includes(alvo) || alvo.includes(p.toLowerCase()));
     return parcial || null;
   }
 
   // Expor utilidades no objeto global do app (usado pelas seções 2 e 3 do script)
   window.AgendaDev = {
-    STORAGE_KEY, GROQ_KEY_STORAGE, GROQ_MODEL_STORAGE,
+    STORAGE_KEY, PROJETOS_STORAGE_KEY, GROQ_KEY_STORAGE, GROQ_MODEL_STORAGE,
     FALLBACK_MODELS, EXCLUDE_PATTERNS,
     get melhorias() { return melhorias; },
+    get projetos() { return projetos; },
     get filtroStatus() { return filtroStatus; }, setFiltroStatus(v) { filtroStatus = v; },
     get filtroPrioridade() { return filtroPrioridade; }, setFiltroPrioridade(v) { filtroPrioridade = v; },
     get termoBusca() { return termoBusca; }, setTermoBusca(v) { termoBusca = v; },
@@ -170,17 +293,29 @@
     saveColapsados,
     get editandoId() { return editandoId; }, setEditandoId(v) { editandoId = v; },
     get idParaExcluir() { return idParaExcluir; }, setIdParaExcluir(v) { idParaExcluir = v; },
+
+    get telaAtual() { return telaAtual; }, setTelaAtual(v) { telaAtual = v; },
+    get projetoAtivoId() { return projetoAtivoId; }, setProjetoAtivoId(v) { projetoAtivoId = v; },
+    get filtroProjetoStatus() { return filtroProjetoStatus; }, setFiltroProjetoStatus(v) { filtroProjetoStatus = v; },
+    get termoBuscaProjetos() { return termoBuscaProjetos; }, setTermoBuscaProjetos(v) { termoBuscaProjetos = v; },
+    get editandoProjetoId() { return editandoProjetoId; }, setEditandoProjetoId(v) { editandoProjetoId = v; },
+    get idProjetoParaExcluir() { return idProjetoParaExcluir; }, setIdProjetoParaExcluir(v) { idProjetoParaExcluir = v; },
+
     get chatHistory() { return chatHistory; }, setChatHistory(v) { chatHistory = v; },
     get chatModels() { return chatModels; }, setChatModels(v) { chatModels = v; },
     get isWaitingResponse() { return isWaitingResponse; }, setIsWaitingResponse(v) { isWaitingResponse = v; },
     uuid, nowISO, escapeHTML, formatDate, showToast,
     PRIORITY_ORDER, PRIORITY_EMOJI, STATUS_LABEL, VALID_STATUS, VALID_PRIORITY,
-    loadMelhorias, saveMelhorias,
+    PROJETO_STATUS_LABEL, VALID_PROJETO_STATUS,
+    loadMelhorias, saveMelhorias, loadProjetos, saveProjetos, migrarProjetosAutomaticamente,
     addMelhoria, updateMelhoria, deleteMelhoria,
+    addProjeto, updateProjeto, deleteProjeto, getMelhoriasCountByProjeto, ensureProjetoExiste,
     getProjetosUnicos, findProjetoFuzzy
   };
 
   loadMelhorias();
+  loadProjetos();
+  migrarProjetosAutomaticamente();
 })();
 
 // ============================================================================
@@ -193,63 +328,65 @@
   const listContainer = document.getElementById('listContainer');
   const searchInput = document.getElementById('searchInput');
   const filterRow = document.getElementById('filterRow');
+  const projetosListContainer = document.getElementById('projetosListContainer');
+  const searchProjetosInput = document.getElementById('searchProjetosInput');
+  const projetoStatusFilterRow = document.getElementById('projetoStatusFilterRow');
 
-  // -------------------- Filtro + busca + agrupamento --------------------
+  function getProjetoAtivo() {
+    return A.projetos.find((p) => p.id === A.projetoAtivoId) || null;
+  }
+
+  // -------------------- Filtro + busca (melhorias do projeto ativo) --------------------
   function getFilteredMelhorias() {
+    const projetoAtivo = getProjetoAtivo();
+    if (!projetoAtivo) return [];
     const termo = A.termoBusca.trim().toLowerCase();
     return A.melhorias.filter((m) => {
+      if (m.projeto !== projetoAtivo.nome) return false;
       if (A.filtroStatus !== 'todos' && m.status !== A.filtroStatus) return false;
       if (A.filtroPrioridade !== 'todas' && m.prioridade !== A.filtroPrioridade) return false;
       if (termo) {
-        const blob = (m.projeto + ' ' + m.titulo + ' ' + m.descricao).toLowerCase();
+        const blob = (m.titulo + ' ' + m.descricao).toLowerCase();
         if (!blob.includes(termo)) return false;
       }
       return true;
     });
   }
 
-  function groupByProjeto(items) {
-    const groups = {};
-    items.forEach((m) => {
-      const key = m.projeto || '(sem projeto)';
-      if (!groups[key]) groups[key] = [];
-      groups[key].push(m);
+  function sortMelhorias(items) {
+    return [...items].sort((a, b) => {
+      const pa = A.PRIORITY_ORDER[a.prioridade] ?? 9;
+      const pb = A.PRIORITY_ORDER[b.prioridade] ?? 9;
+      if (pa !== pb) return pa - pb;
+      return new Date(b.createdAt) - new Date(a.createdAt);
     });
-    // ordenar dentro do grupo: prioridade, depois data (mais recente primeiro)
-    Object.values(groups).forEach((arr) => {
-      arr.sort((a, b) => {
-        const pa = A.PRIORITY_ORDER[a.prioridade] ?? 9;
-        const pb = A.PRIORITY_ORDER[b.prioridade] ?? 9;
-        if (pa !== pb) return pa - pb;
-        return new Date(b.createdAt) - new Date(a.createdAt);
-      });
-    });
-    return groups;
   }
 
+  // -------------------- Render: tela de Melhorias (dentro de 1 projeto) --------------------
   function render() {
-    const filtered = getFilteredMelhorias();
-    const groups = groupByProjeto(filtered);
-    const projetoNomes = Object.keys(groups).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    const projetoAtivo = getProjetoAtivo();
+    if (!projetoAtivo) return;
 
-    // contador no header
-    const totalPendentes = A.melhorias.filter((m) => m.status !== 'concluida').length;
+    const allDoProjeto = A.melhorias.filter((m) => m.projeto === projetoAtivo.nome);
+    const filtered = sortMelhorias(getFilteredMelhorias());
+
+    const totalPendentes = allDoProjeto.filter((m) => m.status !== 'concluida').length;
     document.getElementById('headerSubtitle').textContent =
-      A.melhorias.length === 0
+      allDoProjeto.length === 0
         ? 'nenhuma melhoria cadastrada'
-        : `${totalPendentes} pendente${totalPendentes !== 1 ? 's' : ''} · ${A.melhorias.length} no total`;
+        : `${totalPendentes} pendente${totalPendentes !== 1 ? 's' : ''} · ${allDoProjeto.length} no total`;
 
-    if (A.melhorias.length === 0) {
+    if (allDoProjeto.length === 0) {
       listContainer.innerHTML = `
         <div class="empty-state">
           <div class="glyph">&gt;_</div>
-          <p>Nenhuma melhoria cadastrada ainda.</p>
+          <p>Nenhuma melhoria cadastrada neste projeto ainda.</p>
           <p class="hint">toque em "+" para criar a primeira, ou use o assistente de IA</p>
         </div>`;
       return;
     }
 
-    if (projetoNomes.length === 0) {
+    if (filtered.length === 0) {
       listContainer.innerHTML = `
         <div class="empty-state">
           <div class="glyph">∅</div>
@@ -259,26 +396,12 @@
       return;
     }
 
-    listContainer.innerHTML = projetoNomes.map((projeto) => {
-      const items = groups[projeto];
-      const pendentesCount = items.filter((m) => m.status !== 'concluida').length;
-      const collapsed = A.projetosColapsados.has(projeto);
-      return `
-        <section class="project-section ${collapsed ? 'collapsed' : ''}" data-projeto="${A.escapeHTML(projeto)}">
-          <div class="project-header" data-action="toggle-projeto">
-            <div class="project-header-left">
-              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-              <span class="project-name">${A.escapeHTML(projeto)}</span>
-            </div>
-            <div class="project-header-right">
-              <span class="pending-badge ${pendentesCount === 0 ? 'zero' : ''}">${pendentesCount === 0 ? '✓ tudo feito' : pendentesCount + ' pendente' + (pendentesCount !== 1 ? 's' : '')}</span>
-            </div>
-          </div>
-          <div class="project-items">
-            ${items.map(renderTaskItem).join('')}
-          </div>
-        </section>`;
-    }).join('');
+    listContainer.innerHTML = `
+      <section class="project-section">
+        <div class="project-items" style="border-top:none;">
+          ${filtered.map(renderTaskItem).join('')}
+        </div>
+      </section>`;
   }
 
   function renderTaskItem(m) {
@@ -310,44 +433,8 @@
       </div>`;
   }
 
-  // -------------------- Eventos: busca e filtros --------------------
-  let searchDebounce;
-  searchInput.addEventListener('input', (e) => {
-    clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(() => {
-      A.setTermoBusca(e.target.value);
-      render();
-    }, 150);
-  });
-
-  filterRow.addEventListener('click', (e) => {
-    const chip = e.target.closest('.chip');
-    if (!chip) return;
-    const group = chip.closest('.filter-group');
-    const filterType = group.dataset.filter;
-    [...group.children].forEach((c) => c.classList.remove('active'));
-    chip.classList.add('active');
-    if (filterType === 'status') A.setFiltroStatus(chip.dataset.value);
-    if (filterType === 'prioridade') A.setFiltroPrioridade(chip.dataset.value);
-    render();
-  });
-
-  // -------------------- Eventos: lista (toggle projeto, check, edit, delete) --------------------
+  // -------------------- Eventos: lista (check, edit, delete) --------------------
   listContainer.addEventListener('click', (e) => {
-    const projHeader = e.target.closest('[data-action="toggle-projeto"]');
-    if (projHeader) {
-      const section = projHeader.closest('.project-section');
-      const projeto = section.dataset.projeto;
-      if (A.projetosColapsados.has(projeto)) {
-        A.projetosColapsados.delete(projeto);
-      } else {
-        A.projetosColapsados.add(projeto);
-      }
-      A.saveColapsados();
-      section.classList.toggle('collapsed');
-      return;
-    }
-
     const taskItem = e.target.closest('.task-item');
     if (!taskItem) return;
     const id = taskItem.dataset.id;
@@ -376,12 +463,10 @@
   const taskForm = document.getElementById('taskForm');
   const taskModalTitle = document.getElementById('taskModalTitle');
   const taskIdInput = document.getElementById('taskId');
-  const taskProjetoInput = document.getElementById('taskProjeto');
   const taskTituloInput = document.getElementById('taskTitulo');
   const taskDescricaoInput = document.getElementById('taskDescricao');
   const prioritySelectRow = document.getElementById('prioritySelectRow');
   const statusSelectRow = document.getElementById('statusSelectRow');
-  const projetoAutocomplete = document.getElementById('projetoAutocomplete');
 
   function setPillSelected(row, value) {
     [...row.children].forEach((pill) => {
@@ -413,7 +498,6 @@
       if (!m) return;
       taskModalTitle.textContent = 'Editar melhoria';
       taskIdInput.value = m.id;
-      taskProjetoInput.value = m.projeto;
       taskTituloInput.value = m.titulo;
       taskDescricaoInput.value = m.descricao;
       setPillSelected(prioritySelectRow, m.prioridade);
@@ -426,12 +510,11 @@
       setPillSelected(statusSelectRow, 'pendente');
     }
     taskModalOverlay.classList.add('open');
-    setTimeout(() => taskProjetoInput.focus(), 50);
+    setTimeout(() => taskTituloInput.focus(), 50);
   }
 
   function closeTaskModal() {
     taskModalOverlay.classList.remove('open');
-    projetoAutocomplete.classList.remove('show');
     A.setEditandoId(null);
   }
 
@@ -444,15 +527,17 @@
 
   taskForm.addEventListener('submit', (e) => {
     e.preventDefault();
+    const projetoAtivo = getProjetoAtivo();
+    if (!projetoAtivo) return;
     const data = {
-      projeto: taskProjetoInput.value.trim(),
+      projeto: projetoAtivo.nome,
       titulo: taskTituloInput.value.trim(),
       descricao: taskDescricaoInput.value.trim(),
       prioridade: getPillSelected(prioritySelectRow) || 'normal',
       status: getPillSelected(statusSelectRow) || 'pendente'
     };
-    if (!data.projeto || !data.titulo) {
-      A.showToast('Preencha projeto e título.', 'error');
+    if (!data.titulo) {
+      A.showToast('Preencha o título.', 'error');
       return;
     }
     const id = A.editandoId;
@@ -465,39 +550,7 @@
     }
     closeTaskModal();
     render();
-  });
-
-  // -------------------- Autocomplete de projeto --------------------
-  taskProjetoInput.addEventListener('input', () => {
-    const val = taskProjetoInput.value.trim().toLowerCase();
-    const projetos = A.getProjetosUnicos();
-    if (!val) {
-      projetoAutocomplete.classList.remove('show');
-      return;
-    }
-    const matches = projetos.filter((p) => p.toLowerCase().includes(val));
-    if (matches.length === 0) {
-      projetoAutocomplete.classList.remove('show');
-      return;
-    }
-    projetoAutocomplete.innerHTML = matches.map((p) =>
-      `<div class="autocomplete-item" data-value="${A.escapeHTML(p)}">${A.escapeHTML(p)}</div>`
-    ).join('');
-    projetoAutocomplete.classList.add('show');
-  });
-
-  projetoAutocomplete.addEventListener('click', (e) => {
-    const item = e.target.closest('.autocomplete-item');
-    if (!item) return;
-    taskProjetoInput.value = item.dataset.value;
-    projetoAutocomplete.classList.remove('show');
-    taskTituloInput.focus();
-  });
-
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('.field')) {
-      projetoAutocomplete.classList.remove('show');
-    }
+    renderProjetos();
   });
 
   // -------------------- Modal: Confirmar exclusão --------------------
@@ -529,12 +582,14 @@
       A.showToast('Melhoria excluída.', 'success');
       closeDeleteModal();
       render();
+      renderProjetos();
     }
   });
 
   // -------------------- Exportar dados --------------------
   document.getElementById('exportBtn').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(A.melhorias, null, 2)], { type: 'application/json' });
+    const data = { projetos: A.projetos, melhorias: A.melhorias };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -546,19 +601,322 @@
     A.showToast('Dados exportados.', 'success');
   });
 
+  // ==========================================================================
+  // NAVEGAÇÃO entre telas (Projetos <-> Melhorias de um projeto)
+  // ==========================================================================
+  const viewProjetos = document.getElementById('viewProjetos');
+  const viewMelhorias = document.getElementById('viewMelhorias');
+  const backBtn = document.getElementById('backToProjetosBtn');
+  const brandMark = document.getElementById('brandMark');
+  const headerTitle = document.getElementById('headerTitle');
+  const newProjetoBtn = document.getElementById('newProjetoBtn');
+  const newTaskBtn = document.getElementById('newTaskBtn');
+
+  function goToProjetos() {
+    A.setTelaAtual('projetos');
+    A.setProjetoAtivoId(null);
+    viewProjetos.style.display = '';
+    viewMelhorias.style.display = 'none';
+    backBtn.style.display = 'none';
+    brandMark.textContent = '>_';
+    headerTitle.textContent = 'Agenda Dev';
+    newProjetoBtn.style.display = '';
+    newTaskBtn.style.display = 'none';
+    renderProjetos();
+  }
+
+  function goToMelhorias(projetoId) {
+    const proj = A.projetos.find((p) => p.id === projetoId);
+    if (!proj) return;
+    A.setTelaAtual('melhorias');
+    A.setProjetoAtivoId(projetoId);
+    A.setFiltroStatus('todos');
+    A.setFiltroPrioridade('todas');
+    A.setTermoBusca('');
+    searchInput.value = '';
+    [...filterRow.querySelectorAll('.chip')].forEach((c) => {
+      c.classList.toggle('active', c.dataset.value === 'todos' || c.dataset.value === 'todas');
+    });
+    viewProjetos.style.display = 'none';
+    viewMelhorias.style.display = '';
+    backBtn.style.display = '';
+    brandMark.textContent = proj.nome.slice(0, 2).toUpperCase();
+    headerTitle.textContent = proj.nome;
+    newProjetoBtn.style.display = 'none';
+    newTaskBtn.style.display = '';
+    render();
+  }
+
+  backBtn.addEventListener('click', goToProjetos);
+
+  // -------------------- Eventos: busca e filtros (re-roteados pela tela ativa) --------------------
+  let searchDebounce;
+  searchInput.addEventListener('input', (e) => {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      A.setTermoBusca(e.target.value);
+      render();
+    }, 150);
+  });
+
+  filterRow.addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    const group = chip.closest('.filter-group');
+    const filterType = group.dataset.filter;
+    [...group.children].forEach((c) => c.classList.remove('active'));
+    chip.classList.add('active');
+    if (filterType === 'status') A.setFiltroStatus(chip.dataset.value);
+    if (filterType === 'prioridade') A.setFiltroPrioridade(chip.dataset.value);
+    render();
+  });
+
+  let searchProjetosDebounce;
+  searchProjetosInput.addEventListener('input', (e) => {
+    clearTimeout(searchProjetosDebounce);
+    searchProjetosDebounce = setTimeout(() => {
+      A.setTermoBuscaProjetos(e.target.value);
+      renderProjetos();
+    }, 150);
+  });
+
+  projetoStatusFilterRow.addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    const group = chip.closest('.filter-group');
+    [...group.children].forEach((c) => c.classList.remove('active'));
+    chip.classList.add('active');
+    A.setFiltroProjetoStatus(chip.dataset.value);
+    renderProjetos();
+  });
+
+  // ==========================================================================
+  // RENDER: Tela de Projetos
+  // ==========================================================================
+  function getFilteredProjetos() {
+    const termo = A.termoBuscaProjetos.trim().toLowerCase();
+    return A.projetos.filter((p) => {
+      if (A.filtroProjetoStatus !== 'todos' && p.status !== A.filtroProjetoStatus) return false;
+      if (termo) {
+        const blob = (p.nome + ' ' + p.descricao).toLowerCase();
+        if (!blob.includes(termo)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderProjetos() {
+    const filtered = getFilteredProjetos().sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+    if (A.telaAtual === 'projetos') {
+      const totalProjetosAtivos = A.projetos.filter((p) => p.status === 'ativo').length;
+      document.getElementById('headerSubtitle').textContent =
+        A.projetos.length === 0
+          ? 'nenhum projeto cadastrado'
+          : `${totalProjetosAtivos} ativo${totalProjetosAtivos !== 1 ? 's' : ''} · ${A.projetos.length} no total`;
+    }
+
+    if (A.projetos.length === 0) {
+      projetosListContainer.innerHTML = `
+        <div class="empty-state">
+          <div class="glyph">&gt;_</div>
+          <p>Nenhum projeto cadastrado ainda.</p>
+          <p class="hint">toque em "+" para criar o primeiro, ou use o assistente de IA</p>
+        </div>`;
+      return;
+    }
+
+    if (filtered.length === 0) {
+      projetosListContainer.innerHTML = `
+        <div class="empty-state">
+          <div class="glyph">∅</div>
+          <p>Nenhum projeto encontrado com os filtros atuais.</p>
+          <p class="hint">tente limpar a busca ou os filtros</p>
+        </div>`;
+      return;
+    }
+
+    projetosListContainer.innerHTML = filtered.map((p) => {
+      const counts = A.getMelhoriasCountByProjeto(p.nome);
+      const sigla = p.nome.trim().slice(0, 2).toUpperCase();
+      const statsText = counts.total === 0
+        ? 'sem melhorias ainda'
+        : `<span class="num-pendente">${counts.pendentes}</span> pendente${counts.pendentes !== 1 ? 's' : ''} · ${counts.total} no total`;
+      return `
+        <div class="projeto-card projeto-${p.status}" data-id="${p.id}">
+          <div class="projeto-card-icon">${A.escapeHTML(sigla)}</div>
+          <div class="projeto-card-body">
+            <div class="projeto-card-top">
+              <span class="projeto-card-name">${A.escapeHTML(p.nome)}</span>
+              <span class="projeto-status-dot ${p.status}" title="${A.PROJETO_STATUS_LABEL[p.status]}"></span>
+            </div>
+            ${p.descricao ? `<div class="projeto-card-desc">${A.escapeHTML(p.descricao)}</div>` : ''}
+            <div class="projeto-card-stats">${statsText}</div>
+          </div>
+          <div class="projeto-card-actions">
+            <button class="mini-btn" data-action="edit-projeto" aria-label="Editar projeto">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 113 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+            </button>
+            <button class="mini-btn danger" data-action="delete-projeto" aria-label="Excluir projeto">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a2 2 0 012-2h2a2 2 0 012 2v2"/></svg>
+            </button>
+          </div>
+          <svg class="projeto-card-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>`;
+    }).join('');
+  }
+
+  projetosListContainer.addEventListener('click', (e) => {
+    const card = e.target.closest('.projeto-card');
+    if (!card) return;
+    const id = card.dataset.id;
+
+    if (e.target.closest('[data-action="edit-projeto"]')) {
+      openProjetoModal(id);
+      return;
+    }
+    if (e.target.closest('[data-action="delete-projeto"]')) {
+      openDeleteProjetoModal(id);
+      return;
+    }
+    // clique no card (fora dos botões de ação) navega para as melhorias do projeto
+    goToMelhorias(id);
+  });
+
+  // -------------------- Modal: Form de projeto --------------------
+  const projetoModalOverlay = document.getElementById('projetoModalOverlay');
+  const projetoForm = document.getElementById('projetoForm');
+  const projetoModalTitle = document.getElementById('projetoModalTitle');
+  const projetoIdInput = document.getElementById('projetoId');
+  const projetoNomeInput = document.getElementById('projetoNome');
+  const projetoDescricaoInput = document.getElementById('projetoDescricao');
+  const projetoStatusSelectRow = document.getElementById('projetoStatusSelectRow');
+
+  projetoStatusSelectRow.addEventListener('click', (e) => {
+    const pill = e.target.closest('.pill-option');
+    if (!pill) return;
+    setPillSelected(projetoStatusSelectRow, pill.dataset.value);
+  });
+
+  function openProjetoModal(id) {
+    A.setEditandoProjetoId(id || null);
+    if (id) {
+      const p = A.projetos.find((x) => x.id === id);
+      if (!p) return;
+      projetoModalTitle.textContent = 'Editar projeto';
+      projetoIdInput.value = p.id;
+      projetoNomeInput.value = p.nome;
+      projetoDescricaoInput.value = p.descricao;
+      setPillSelected(projetoStatusSelectRow, p.status);
+    } else {
+      projetoModalTitle.textContent = 'Novo projeto';
+      projetoForm.reset();
+      projetoIdInput.value = '';
+      setPillSelected(projetoStatusSelectRow, 'ativo');
+    }
+    projetoModalOverlay.classList.add('open');
+    setTimeout(() => projetoNomeInput.focus(), 50);
+  }
+
+  function closeProjetoModal() {
+    projetoModalOverlay.classList.remove('open');
+    A.setEditandoProjetoId(null);
+  }
+
+  newProjetoBtn.addEventListener('click', () => openProjetoModal(null));
+  document.getElementById('projetoModalCloseBtn').addEventListener('click', closeProjetoModal);
+  document.getElementById('projetoCancelBtn').addEventListener('click', closeProjetoModal);
+  projetoModalOverlay.addEventListener('click', (e) => {
+    if (e.target === projetoModalOverlay) closeProjetoModal();
+  });
+
+  projetoForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const data = {
+      nome: projetoNomeInput.value.trim(),
+      descricao: projetoDescricaoInput.value.trim(),
+      status: getPillSelected(projetoStatusSelectRow) || 'ativo'
+    };
+    if (!data.nome) {
+      A.showToast('Dê um nome ao projeto.', 'error');
+      return;
+    }
+    const id = A.editandoProjetoId;
+    const nomeJaExiste = A.projetos.some((p) => p.id !== id && p.nome.toLowerCase() === data.nome.toLowerCase());
+    if (nomeJaExiste) {
+      A.showToast('Já existe um projeto com esse nome.', 'error');
+      return;
+    }
+    if (id) {
+      A.updateProjeto(id, data);
+      A.showToast('Projeto atualizado.', 'success');
+      // se estávamos vendo as melhorias desse projeto, atualiza o header com o novo nome
+      if (A.projetoAtivoId === id) goToMelhorias(id);
+    } else {
+      A.addProjeto(data);
+      A.showToast('Projeto criado.', 'success');
+    }
+    closeProjetoModal();
+    renderProjetos();
+  });
+
+  // -------------------- Modal: Confirmar exclusão de projeto --------------------
+  const deleteProjetoModalOverlay = document.getElementById('deleteProjetoModalOverlay');
+  const deleteProjetoName = document.getElementById('deleteProjetoName');
+  const deleteProjetoWarning = document.getElementById('deleteProjetoWarning');
+
+  function openDeleteProjetoModal(id) {
+    const p = A.projetos.find((x) => x.id === id);
+    if (!p) return;
+    A.setIdProjetoParaExcluir(id);
+    const counts = A.getMelhoriasCountByProjeto(p.nome);
+    deleteProjetoName.textContent = `"${p.nome}"`;
+    deleteProjetoWarning.textContent = counts.total > 0
+      ? `Isso também vai excluir ${counts.total} melhoria${counts.total !== 1 ? 's' : ''} cadastrada${counts.total !== 1 ? 's' : ''} nele.`
+      : '';
+    deleteProjetoModalOverlay.classList.add('open');
+  }
+
+  function closeDeleteProjetoModal() {
+    deleteProjetoModalOverlay.classList.remove('open');
+    A.setIdProjetoParaExcluir(null);
+  }
+
+  document.getElementById('deleteProjetoModalCloseBtn').addEventListener('click', closeDeleteProjetoModal);
+  document.getElementById('deleteProjetoCancelBtn').addEventListener('click', closeDeleteProjetoModal);
+  deleteProjetoModalOverlay.addEventListener('click', (e) => {
+    if (e.target === deleteProjetoModalOverlay) closeDeleteProjetoModal();
+  });
+
+  document.getElementById('deleteProjetoConfirmBtn').addEventListener('click', () => {
+    if (A.idProjetoParaExcluir) {
+      const wasActive = A.projetoAtivoId === A.idProjetoParaExcluir;
+      A.deleteProjeto(A.idProjetoParaExcluir);
+      A.showToast('Projeto excluído.', 'success');
+      closeDeleteProjetoModal();
+      if (wasActive) goToProjetos();
+      else renderProjetos();
+    }
+  });
+
   // -------------------- ESC fecha modais --------------------
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeTaskModal();
       closeDeleteModal();
+      closeProjetoModal();
+      closeDeleteProjetoModal();
     }
   });
 
-  // Expor render globalmente para o módulo do chat poder atualizar a lista
+  // Expor funções globalmente para o módulo do chat poder atualizar as telas
   A.render = render;
+  A.renderProjetos = renderProjetos;
+  A.goToMelhorias = goToMelhorias;
+  A.goToProjetos = goToProjetos;
 
   // -------------------- Render inicial --------------------
-  render();
+  goToProjetos();
 })();
 
 // ============================================================================
@@ -585,6 +943,21 @@
 
   // -------------------- Definição das tools (function calling) --------------------
   const TOOLS = [
+    {
+      type: 'function',
+      function: {
+        name: 'criar_projeto',
+        description: 'Cria um novo projeto. Use quando o usuário quiser cadastrar um projeto novo explicitamente (ex: "cria um projeto chamado X"). Não é necessário chamar isso antes de adicionar_melhoria — se o projeto não existir ainda, adicionar_melhoria cria automaticamente.',
+        parameters: {
+          type: 'object',
+          properties: {
+            nome: { type: 'string', description: 'Nome do projeto.' },
+            descricao: { type: 'string', description: 'Descrição opcional do projeto.' }
+          },
+          required: ['nome']
+        }
+      }
+    },
     {
       type: 'function',
       function: {
@@ -654,10 +1027,11 @@
     }
   ];
 
-  const SYSTEM_PROMPT = `Você é o assistente do Agenda Dev, um app de gestão de melhorias/tarefas organizadas por projeto de software.
-Seu papel é ajudar o usuário a adicionar, listar, atualizar e editar melhorias usando as ferramentas disponíveis.
+  const SYSTEM_PROMPT = `Você é o assistente do Agenda Dev, um app de gestão de projetos onde cada projeto tem suas próprias melhorias/tarefas.
+Seu papel é ajudar o usuário a criar projetos e a adicionar, listar, atualizar e editar melhorias dentro deles, usando as ferramentas disponíveis.
 Regras importantes:
-- Sempre que o usuário descrever uma tarefa/melhoria a fazer, use a ferramenta adicionar_melhoria.
+- Sempre que o usuário descrever uma tarefa/melhoria a fazer, use a ferramenta adicionar_melhoria — ela cria o projeto automaticamente se ainda não existir, então normalmente não é preciso chamar criar_projeto antes.
+- Use criar_projeto apenas quando o usuário pedir explicitamente para criar um projeto (sem necessariamente adicionar uma melhoria junto).
 - Infira projeto e prioridade do contexto quando possível (palavras como "urgente", "crítico" sugerem prioridade alta/urgente). Se realmente não conseguir identificar o projeto, pergunte antes de adicionar.
 - Seja conciso nas respostas em texto — você está em uma interface de chat compacta.
 - Depois de executar uma ação, confirme de forma breve e natural o que foi feito.
@@ -763,7 +1137,7 @@ Regras importantes:
 
     if (A.chatHistory.length === 0) {
       appendSystemNote('Sessão iniciada · histórico não é salvo nesta fase');
-      appendAssistantMessage('Oi! Posso adicionar, listar e atualizar melhorias pra você. Por exemplo: "adiciona uma melhoria urgente no BuscaFig pra corrigir o filtro de busca".');
+      appendAssistantMessage('Oi! Posso criar projetos e adicionar, listar e atualizar melhorias pra você. Por exemplo: "adiciona uma melhoria urgente no BuscaFig pra corrigir o filtro de busca" — se o projeto não existir, eu crio.');
     } else {
       renderChatHistoryUI();
     }
@@ -888,9 +1262,35 @@ Regras importantes:
   }
 
   // -------------------- Execução das tools (function calling) --------------------
+  // Atualiza as telas depois de uma ação do chat. Sempre atualiza a lista de
+  // projetos (contadores podem ter mudado); só re-renderiza a lista de melhorias
+  // se o projeto afetado for o que está aberto na tela no momento.
+  function refreshAfterToolChange(nomeProjeto) {
+    if (A.renderProjetos) A.renderProjetos();
+    if (A.telaAtual === 'melhorias' && A.render) {
+      const projetoAtivo = A.projetos.find((p) => p.id === A.projetoAtivoId);
+      if (projetoAtivo && projetoAtivo.nome === nomeProjeto) {
+        A.render();
+      }
+    }
+  }
+
   function executeTool(name, args) {
     try {
       switch (name) {
+        case 'criar_projeto': {
+          const nome = (args.nome || '').trim();
+          if (!nome) return { ok: false, error: 'Nome do projeto não informado.' };
+          const jaExiste = A.projetos.some((p) => p.nome.toLowerCase() === nome.toLowerCase());
+          if (jaExiste) {
+            return { ok: false, error: 'Já existe um projeto com esse nome.' };
+          }
+          const proj = A.addProjeto({ nome, descricao: args.descricao || '', status: 'ativo' });
+          if (A.renderProjetos) A.renderProjetos();
+          appendToolNote(`✓ projeto criado: ${proj.nome}`);
+          return { ok: true, projeto: proj };
+        }
+
         case 'adicionar_melhoria': {
           const projeto = args.projeto && args.projeto.trim() ? args.projeto.trim() : 'Sem projeto';
           const item = A.addMelhoria({
@@ -900,7 +1300,7 @@ Regras importantes:
             status: args.status || 'pendente',
             prioridade: args.prioridade || 'normal'
           });
-          A.render();
+          refreshAfterToolChange(item.projeto);
           appendToolNote(`✓ adicionado em "${item.projeto}": ${item.titulo} [${item.prioridade}]`);
           return { ok: true, item };
         }
@@ -927,7 +1327,7 @@ Regras importantes:
             return { ok: false, error: 'Nenhuma melhoria encontrada com esse título.' };
           }
           A.updateMelhoria(match.id, { status: args.status });
-          A.render();
+          refreshAfterToolChange(match.projeto);
           appendToolNote(`✓ "${match.titulo}" → ${A.STATUS_LABEL[args.status]}`);
           return { ok: true, item: { ...match, status: args.status } };
         }
@@ -942,7 +1342,7 @@ Regras importantes:
           if (args.nova_descricao !== undefined) changes.descricao = args.nova_descricao;
           if (args.nova_prioridade) changes.prioridade = args.nova_prioridade;
           A.updateMelhoria(match.id, changes);
-          A.render();
+          refreshAfterToolChange(match.projeto);
           appendToolNote(`✓ "${match.titulo}" editado`);
           return { ok: true };
         }
